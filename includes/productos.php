@@ -38,10 +38,11 @@ function producto_vinculos(mysqli $db, array $ids): array {
     }
     $marcadores = implode(', ', array_fill(0, count($ids), '?'));
     $filas = $db->execute_query(
-        "SELECT c.ID_Pieza, b.Nombre_Marca, m.Nombre_Modelo, m.anio_Lanzamiento FROM compatibilidad_pieza_modelo c
-         JOIN modelos_maquina m ON m.ID_ModeloMaquina = c.ID_ModeloMaquina
-         LEFT JOIN marcas_maquinas b ON b.ID_MarcaMaquina = m.ID_MarcaMaquina
-         WHERE c.ID_Pieza IN ($marcadores)
+        "SELECT c.ID_Pieza, m.ID_ModeloMaquina, m.ID_TipoMaquina, b.Nombre_Marca, m.Nombre_Modelo, m.anio_Lanzamiento
+         FROM compatibilidad_pieza_modelo c
+         JOIN modelos_maquina m ON m.estatus = 1 AND m.ID_ModeloMaquina = c.ID_ModeloMaquina
+         LEFT JOIN marcas_maquinas b ON b.estatus = 1 AND b.ID_MarcaMaquina = m.ID_MarcaMaquina
+         WHERE c.estatus = 1 AND c.ID_Pieza IN ($marcadores)
          ORDER BY b.Nombre_Marca, m.Nombre_Modelo, m.ID_ModeloMaquina",
         $ids
     );

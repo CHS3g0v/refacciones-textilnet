@@ -43,7 +43,7 @@ function servicio_crear_orden(mysqli $db, int $equipo, int $tipo, string $entreg
     }
     servicio_exigir_equipo_adquirido($db, $equipo);
     if ($db->execute_query(
-        'SELECT ID_TipoServicios FROM tipos_servicio_tecnico WHERE ID_TipoServicios = ? LOCK IN SHARE MODE', [$tipo]
+        'SELECT ID_TipoServicios FROM tipos_servicio_tecnico WHERE tipos_servicio_tecnico.estatus = 1 AND ID_TipoServicios = ? LOCK IN SHARE MODE', [$tipo]
     )->num_rows !== 1) {
         throw new CompraException('Selecciona un tipo de servicio del catálogo.');
     }
@@ -56,7 +56,7 @@ function servicio_crear_orden(mysqli $db, int $equipo, int $tipo, string $entreg
 }
 
 function servicio_bloquear_orden(mysqli $db, int $orden): array {
-    $fila = $db->execute_query('SELECT ID_EstatusServicio,ID_Equipo FROM ordenes_servicio WHERE ID_OrdenServicio = ? FOR UPDATE',
+    $fila = $db->execute_query('SELECT ID_EstatusServicio,ID_Equipo FROM ordenes_servicio WHERE ordenes_servicio.estatus = 1 AND ID_OrdenServicio = ? FOR UPDATE',
         [$orden])->fetch_assoc();
     if ($fila === null) {
         throw new CompraException('Esa orden de servicio no existe.');
@@ -75,9 +75,9 @@ function servicio_exigir_orden_abierta(mysqli $db, int $orden): void {
 function servicio_tecnicos_sql(): string {
     return "SELECT e.ID_Empleado, CONCAT_WS(' ', NULLIF(e.Nombres,''),NULLIF(e.App,''),NULLIF(e.Apm,'')) AS tecnico, p.NombrePuesto
             FROM empleados e
-            INNER JOIN puestos p ON p.ID_Puesto=e.ID_Puesto
-            INNER JOIN departamentos d ON d.ID_Departamento=p.ID_Departamento
-            WHERE e.ID_EstatusEntidad=1 AND BINARY d.Nombre_Departamento=BINARY 'Servicio Técnico'
+            INNER JOIN puestos p ON p.estatus = 1 AND p.ID_Puesto=e.ID_Puesto
+            INNER JOIN departamentos d ON d.estatus = 1 AND d.ID_Departamento=p.ID_Departamento
+            WHERE e.estatus = 1 AND e.ID_EstatusEntidad=1 AND BINARY d.Nombre_Departamento=BINARY 'Servicio Técnico'
               AND p.NombrePuesto IN ('Técnico mecánico','Técnico electricista','Técnico de telares','Supervisor de servicio')";
 }
 
@@ -94,8 +94,8 @@ function servicio_asignar_tecnico(mysqli $db, int $orden, int $empleado, string 
         throw new CompraException('Selecciona un empleado activo del departamento de Servicio Técnico con un puesto habilitado.');
     }
     $asignacion = $db->execute_query(
-        'SELECT ID_Asignacion,HorasTrabajadas FROM tecnicos_asignados WHERE ID_OrdenServicio = ? AND ID_Empleado = ?
-         ORDER BY ID_Asignacion LIMIT 1 FOR UPDATE', [$orden, $empleado]
+        'SELECT ID_Asignacion,HorasTrabajadas,estatus FROM tecnicos_asignados WHERE ID_OrdenServicio = ? AND ID_Empleado = ?
+         ORDER BY estatus DESC, ID_Asignacion LIMIT 1 FOR UPDATE', [$orden, $empleado]
     )->fetch_assoc();
     if ($asignacion !== null) {
         if ($acumular) {
@@ -106,8 +106,9 @@ function servicio_asignar_tecnico(mysqli $db, int $orden, int $empleado, string 
             $horas = compra_decimal($total);
         }
         $db->execute_query(
-            'UPDATE tecnicos_asignados SET HorasTrabajadas = ?, modificado_por = ? WHERE ID_Asignacion = ?
-             AND NOT (HorasTrabajadas <=> CAST(? AS DECIMAL(5,2)))',
+            'UPDATE tecnicos_asignados SET HorasTrabajadas = ?, modificado_por = ?,
+                    estatus = 1, borrado_por = NULL, fecha_borrado = NULL
+             WHERE ID_Asignacion = ? AND (estatus = 0 OR NOT (HorasTrabajadas <=> CAST(? AS DECIMAL(5,2))))',
             [$horas, $autor, $asignacion['ID_Asignacion'], $horas]
         );
         return (int) $asignacion['ID_Asignacion'];
@@ -129,7 +130,7 @@ function servicio_consumir_refaccion(mysqli $db, int $orden, int $producto, int 
         throw new CompraException('Selecciona una refacción y captura una cantidad entera positiva.');
     }
     servicio_exigir_orden_abierta($db, $orden);
-    $pieza = $db->execute_query('SELECT precio FROM productos WHERE ID_Producto = ? LOCK IN SHARE MODE',
+    $pieza = $db->execute_query('SELECT precio FROM productos WHERE productos.estatus = 1 AND ID_Producto = ? LOCK IN SHARE MODE',
         [$producto])->fetch_assoc();
     if ($pieza === null || $pieza['precio'] === null) {
         throw new CompraException('La refacción seleccionada debe tener un precio registrado.');
@@ -139,7 +140,9 @@ function servicio_consumir_refaccion(mysqli $db, int $orden, int $producto, int 
         throw new CompraException('El subtotal supera el límite permitido.');
     }
     $inventario = $db->execute_query(
-        'SELECT ID_Inventario, Cantidad_Actual FROM inventario_fisico WHERE ID_Pieza = ? AND ID_Almacen = ? FOR UPDATE',
+        'SELECT i.ID_Inventario, i.Cantidad_Actual FROM inventario_fisico i
+         JOIN almacenes a ON a.ID_Almacen = i.ID_Almacen AND a.estatus = 1
+         WHERE i.estatus = 1 AND i.ID_Pieza = ? AND i.ID_Almacen = ? FOR UPDATE',
         [$producto, SERVICIO_ALMACEN]
     )->fetch_assoc();
     $disponible = (int) ($inventario['Cantidad_Actual'] ?? 0);
@@ -155,7 +158,7 @@ function servicio_consumir_refaccion(mysqli $db, int $orden, int $producto, int 
     }
     $db->execute_query(
         'UPDATE inventario_fisico SET Cantidad_Actual = Cantidad_Actual - ?, modificado_por = ?
-         WHERE ID_Inventario = ? AND Cantidad_Actual >= ?', [$cantidad, $autor, $inventario['ID_Inventario'], $cantidad]
+         WHERE inventario_fisico.estatus = 1 AND ID_Inventario = ? AND Cantidad_Actual >= ?', [$cantidad, $autor, $inventario['ID_Inventario'], $cantidad]
     );
     if ($db->affected_rows !== 1) {
         throw new CompraException('Las existencias cambiaron. Vuelve a consultar el inventario.');
@@ -174,12 +177,12 @@ function servicio_consumir_refaccion(mysqli $db, int $orden, int $producto, int 
 
 function servicio_cambiar_estatus(mysqli $db, int $orden, int $estatus, int $autor): void {
     $fila = servicio_bloquear_orden($db, $orden);
-    if ($db->execute_query('SELECT ID_EstatusServicio FROM estatus_servicio WHERE ID_EstatusServicio = ? LOCK IN SHARE MODE',
+    if ($db->execute_query('SELECT ID_EstatusServicio FROM estatus_servicio WHERE estatus_servicio.estatus = 1 AND ID_EstatusServicio = ? LOCK IN SHARE MODE',
         [$estatus])->num_rows !== 1) {
         throw new CompraException('Selecciona un estatus de servicio válido.');
     }
     if ((int) $fila['ID_EstatusServicio'] !== $estatus) {
-        $db->execute_query('UPDATE ordenes_servicio SET ID_EstatusServicio = ?, modificado_por = ? WHERE ID_OrdenServicio = ?',
+        $db->execute_query('UPDATE ordenes_servicio SET ID_EstatusServicio = ?, modificado_por = ? WHERE ordenes_servicio.estatus = 1 AND ID_OrdenServicio = ?',
             [$estatus, $autor, $orden]);
     }
 }
@@ -189,11 +192,12 @@ function servicio_ordenes(mysqli $db, ?int $cliente = null): array {
                    o.Costo_Mano_Obra, e.ID_Equipo, e.NumeroSerie, e.RazonSocial_o_Nombre,
                    e.Nombre_Marca, e.Nombre_Modelo, e.anio_Lanzamiento, t.Descripcion AS servicio, s.Descripcion AS estatus
             FROM ordenes_servicio o INNER JOIN (' . equipos_consulta_adquiridos() . ') e ON e.ID_Equipo = o.ID_Equipo
-            LEFT JOIN tipos_servicio_tecnico t ON t.ID_TipoServicios = o.ID_TipoServicios
-            LEFT JOIN estatus_servicio s ON s.ID_EstatusServicio = o.ID_EstatusServicio';
+            LEFT JOIN tipos_servicio_tecnico t ON t.estatus = 1 AND t.ID_TipoServicios = o.ID_TipoServicios
+            LEFT JOIN estatus_servicio s ON s.estatus = 1 AND s.ID_EstatusServicio = o.ID_EstatusServicio
+            WHERE o.estatus = 1';
     $parametros = [EQUIPOS_CATEGORIA, EQUIPOS_MARCA];
     if ($cliente !== null) {
-        $sql .= ' WHERE e.ID_Cliente = ?';
+        $sql .= ' AND e.ID_Cliente = ?';
         $parametros[] = $cliente;
     }
     return $db->execute_query($sql . ' ORDER BY o.ID_OrdenServicio DESC', $parametros)->fetch_all(MYSQLI_ASSOC);
@@ -209,16 +213,17 @@ function servicio_refacciones_sql(): string {
     return 'SELECT o.ID_OrdenServicio AS folio,e.ID_Equipo AS equipo,e.NumeroSerie AS serie,
                    c.RazonSocial_o_Nombre AS cliente,p.sku,p.nombre,r.Cantidad AS cantidad,r.subtotal,r.creado_por
             FROM refacciones_usadas_servicio r
-            INNER JOIN ordenes_servicio o ON o.ID_OrdenServicio = r.ID_OrdenServicio
-            INNER JOIN equipos_cliente e ON e.ID_Equipo = o.ID_Equipo
-            INNER JOIN clientes c ON c.ID_Cliente = e.ID_Cliente
-            INNER JOIN productos p ON p.ID_Producto = r.ID_Pieza';
+            INNER JOIN ordenes_servicio o ON o.estatus = 1 AND o.ID_OrdenServicio = r.ID_OrdenServicio
+            INNER JOIN equipos_cliente e ON e.estatus = 1 AND e.ID_Equipo = o.ID_Equipo
+            INNER JOIN clientes c ON c.estatus = 1 AND c.ID_Cliente = e.ID_Cliente
+            INNER JOIN productos p ON p.ID_Producto = r.ID_Pieza
+            WHERE r.estatus = 1';
 }
 
 function servicio_refacciones_cliente(mysqli $db, int $cliente): array {
     $refacciones = [];
     foreach ($db->execute_query(
-        servicio_refacciones_sql() . ' WHERE e.ID_Cliente = ? ORDER BY r.ID_UsoRefaccion', [$cliente]
+        servicio_refacciones_sql() . ' AND e.ID_Cliente = ? ORDER BY r.ID_UsoRefaccion', [$cliente]
     ) as $fila) {
         $refacciones[(int) $fila['folio']][] = $fila;
     }
@@ -229,10 +234,11 @@ function servicio_asignaciones_sql(): string {
     return "SELECT o.ID_OrdenServicio AS orden,CONCAT_WS(' ',NULLIF(e.Nombres,''),NULLIF(e.App,''),NULLIF(e.Apm,'')) AS tecnico,
                    p.NombrePuesto AS puesto,a.FechaAsignacion AS fecha,a.HorasTrabajadas AS horas
             FROM tecnicos_asignados a
-            INNER JOIN ordenes_servicio o ON o.ID_OrdenServicio=a.ID_OrdenServicio
-            INNER JOIN equipos_cliente q ON q.ID_Equipo=o.ID_Equipo
-            INNER JOIN empleados e ON e.ID_Empleado=a.ID_Empleado
-            LEFT JOIN puestos p ON p.ID_Puesto=e.ID_Puesto";
+            INNER JOIN ordenes_servicio o ON o.estatus = 1 AND o.ID_OrdenServicio=a.ID_OrdenServicio
+            INNER JOIN equipos_cliente q ON q.estatus = 1 AND q.ID_Equipo=o.ID_Equipo
+            INNER JOIN empleados e ON e.estatus = 1 AND e.ID_Empleado=a.ID_Empleado
+            LEFT JOIN puestos p ON p.estatus = 1 AND p.ID_Puesto=e.ID_Puesto
+            WHERE a.estatus = 1";
 }
 
 function servicio_agrupar_tecnicos(array $filas): array {
@@ -245,7 +251,7 @@ function servicio_agrupar_tecnicos(array $filas): array {
 
 function servicio_tecnicos_cliente(mysqli $db, int $cliente): array {
     return servicio_agrupar_tecnicos($db->execute_query(
-        servicio_asignaciones_sql() . ' WHERE q.ID_Cliente=? ORDER BY a.ID_Asignacion', [$cliente]
+        servicio_asignaciones_sql() . ' AND q.ID_Cliente=? ORDER BY a.ID_Asignacion', [$cliente]
     )->fetch_all(MYSQLI_ASSOC));
 }
 
@@ -254,18 +260,19 @@ function servicio_admin_datos(mysqli $db, int $orden): array {
         'hoy' => $db->query('SELECT CURRENT_DATE')->fetch_row()[0],
         'equipos' => equipos_adquiridos($db),
         'ordenes' => servicio_ordenes($db),
-        'tipos' => $db->query('SELECT ID_TipoServicios,Descripcion FROM tipos_servicio_tecnico ORDER BY Descripcion')->fetch_all(MYSQLI_ASSOC),
-        'estados' => $db->query('SELECT ID_EstatusServicio,Descripcion FROM estatus_servicio ORDER BY ID_EstatusServicio')->fetch_all(MYSQLI_ASSOC),
+        'tipos' => $db->query('SELECT ID_TipoServicios,Descripcion FROM tipos_servicio_tecnico WHERE tipos_servicio_tecnico.estatus = 1 ORDER BY Descripcion')->fetch_all(MYSQLI_ASSOC),
+        'estados' => $db->query('SELECT ID_EstatusServicio,Descripcion FROM estatus_servicio WHERE estatus_servicio.estatus = 1 ORDER BY ID_EstatusServicio')->fetch_all(MYSQLI_ASSOC),
         'tecnicos' => $db->query(servicio_tecnicos_sql() . ' ORDER BY tecnico,e.ID_Empleado')->fetch_all(MYSQLI_ASSOC),
         'stock' => $db->execute_query(
             'SELECT p.ID_Producto,p.nombre,p.sku,p.precio,i.Cantidad_Actual,(p.categoria=?) AS es_taller
-             FROM inventario_fisico i JOIN productos p ON p.ID_Producto=i.ID_Pieza
-             WHERE i.ID_Almacen=? AND i.Cantidad_Actual>0 AND p.precio IS NOT NULL
+             FROM inventario_fisico i JOIN productos p ON p.estatus = 1 AND p.ID_Producto=i.ID_Pieza
+             JOIN almacenes a ON a.ID_Almacen=i.ID_Almacen AND a.estatus = 1
+             WHERE i.estatus = 1 AND i.ID_Almacen=? AND i.Cantidad_Actual>0 AND p.precio IS NOT NULL
              ORDER BY es_taller DESC,p.nombre,p.ID_Producto', [PRODUCTOS_CATEGORIA_TALLER, SERVICIO_ALMACEN]
         )->fetch_all(MYSQLI_ASSOC),
         'usos' => $orden === 0 ? [] : $db->execute_query(
             'SELECT p.sku,p.nombre,r.Cantidad,r.subtotal FROM refacciones_usadas_servicio r JOIN productos p ON p.ID_Producto=r.ID_Pieza
-             WHERE r.ID_OrdenServicio=? ORDER BY r.ID_UsoRefaccion', [$orden]
+             WHERE r.estatus = 1 AND r.ID_OrdenServicio=? ORDER BY r.ID_UsoRefaccion', [$orden]
         )->fetch_all(MYSQLI_ASSOC),
     ];
 }

@@ -18,7 +18,7 @@ require_once __DIR__ . '/includes/productos.php';
     if (is_string($_GET['sku'] ?? null)) {
         $patron = '%' . $_GET['sku'] . '%';
         $resultado = $conexion_mysql->execute_query(
-            'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE categoria <> ? AND (sku LIKE ? OR nombre LIKE ?)',
+            'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE productos.estatus = 1 AND categoria <> ? AND (sku LIKE ? OR nombre LIKE ?)',
             [PRODUCTOS_CATEGORIA_TALLER, $patron, $patron]
         );
 

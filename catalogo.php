@@ -5,7 +5,7 @@ require_once __DIR__ . '/includes/productos.php';
 
 $categoria = is_string($_GET['cat'] ?? null) ? $_GET['cat'] : null;
 $categoria_actual = $categoria ?? 'Todos los productos';
-$consulta = 'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE categoria <> ?';
+$consulta = 'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE productos.estatus = 1 AND categoria <> ?';
 $resultado = $categoria === null ? $conexion->execute_query($consulta, [PRODUCTOS_CATEGORIA_TALLER])
     : $conexion->execute_query($consulta . ' AND categoria = ?', [PRODUCTOS_CATEGORIA_TALLER, $categoria]);
 $productos = $resultado->fetch_all(MYSQLI_ASSOC);

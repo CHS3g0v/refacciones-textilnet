@@ -18,22 +18,26 @@ function perfil_texto_post(string $campo): string {
     return is_string($valor) && mb_check_encoding($valor, 'UTF-8') ? trim($valor) : '';
 }
 
-function perfil_eliminar_direccion(mysqli $db, string $tipo, int $id_direccion, int $id_cliente): void {
+function perfil_eliminar_direccion(mysqli $db, string $tipo, int $id_direccion, int $id_cliente, int $autor): void {
     $mensaje_historial = 'No se puede eliminar este domicilio porque ya está asociado a un envío o factura registrada.';
     [$sql_historial, $sql_borrar] = match ($tipo) {
         'envio' => [
             'SELECT EXISTS (
                 SELECT 1 FROM guias_envio g
                 WHERE g.ID_Direcciones_Envio = d.ID_Direcciones_Envio AND g.ID_Cliente = d.ID_Cliente
-             ) FROM direcciones_envio d WHERE d.ID_Direcciones_Envio = ? AND d.ID_Cliente = ?',
-            'DELETE FROM direcciones_envio WHERE ID_Direcciones_Envio = ? AND ID_Cliente = ?',
+             ) FROM direcciones_envio d WHERE d.estatus = 1 AND d.ID_Direcciones_Envio = ? AND d.ID_Cliente = ?',
+            'UPDATE direcciones_envio SET estatus = 0, borrado_por = ?, fecha_borrado = NOW(), modificado_por = ?
+             WHERE ID_Direcciones_Envio = ? AND ID_Cliente = ? AND estatus = 1
+               AND NOT EXISTS (SELECT 1 FROM guias_envio g WHERE g.ID_Direcciones_Envio = ? AND g.ID_Cliente = ?)',
         ],
         'facturacion' => [
             'SELECT EXISTS (
                 SELECT 1 FROM facturas f
                 WHERE f.ID_Direccion_Facturacion = d.ID_Direccion_Facturacion AND f.ID_Cliente = d.ID_Cliente
-             ) FROM direcciones_facturacion d WHERE d.ID_Direccion_Facturacion = ? AND d.ID_Cliente = ?',
-            'DELETE FROM direcciones_facturacion WHERE ID_Direccion_Facturacion = ? AND ID_Cliente = ?',
+             ) FROM direcciones_facturacion d WHERE d.estatus = 1 AND d.ID_Direccion_Facturacion = ? AND d.ID_Cliente = ?',
+            'UPDATE direcciones_facturacion SET estatus = 0, borrado_por = ?, fecha_borrado = NOW(), modificado_por = ?
+             WHERE ID_Direccion_Facturacion = ? AND ID_Cliente = ? AND estatus = 1
+               AND NOT EXISTS (SELECT 1 FROM facturas f WHERE f.ID_Direccion_Facturacion = ? AND f.ID_Cliente = ?)',
         ],
     };
 
@@ -48,18 +52,9 @@ function perfil_eliminar_direccion(mysqli $db, string $tipo, int $id_direccion, 
         throw new CompraException($mensaje_historial);
     }
 
-    try {
-        $borrar = $db->prepare($sql_borrar);
-        $borrar->bind_param('ii', $id_direccion, $id_cliente);
-        $borrar->execute();
-        if ($borrar->affected_rows !== 1) {
-            throw new CompraException('No se encontró el domicilio para tu cuenta.');
-        }
-    } catch (mysqli_sql_exception $e) {
-        if ($e->getCode() === 1451) {
-            throw new CompraException($mensaje_historial, 0, $e);
-        }
-        throw $e;
+    $db->execute_query($sql_borrar, [$autor, $autor, $id_direccion, $id_cliente, $id_direccion, $id_cliente]);
+    if ($db->affected_rows !== 1) {
+        throw new CompraException('El domicilio ya no está disponible para darlo de baja.');
     }
 }
 
@@ -88,9 +83,13 @@ $csrf = $_SESSION['perfil_csrf'];
 try {
     if ($id_cliente > 0) {
         require_once __DIR__ . '/config/conexion.php';
+        if (!compra_cliente_activo($conexion, $autor, $id_cliente)) {
+            header('Location: logout.php', true, 303);
+            exit;
+        }
 
         $consulta = $conexion->prepare(
-            'SELECT RazonSocial_o_Nombre, RFC, ID_TipoCliente FROM clientes WHERE ID_Cliente = ?'
+            'SELECT RazonSocial_o_Nombre, RFC, ID_TipoCliente FROM clientes WHERE clientes.estatus = 1 AND ID_Cliente = ?'
         );
         $consulta->execute([$id_cliente]);
         $cliente = $consulta->get_result()->fetch_assoc();
@@ -101,7 +100,7 @@ try {
         $error = 'Tu cuenta no tiene un perfil de cliente asociado.';
     } else {
         $resultado = $conexion->query(
-            'SELECT ID_TipoCliente, Descripcion FROM tipos_cliente ORDER BY ID_TipoCliente ASC'
+            'SELECT ID_TipoCliente, Descripcion FROM tipos_cliente WHERE tipos_cliente.estatus = 1 ORDER BY ID_TipoCliente ASC'
         );
         foreach ($resultado as $tipo) {
             $id_tipo = (int) $tipo['ID_TipoCliente'];
@@ -112,9 +111,9 @@ try {
             'SELECT c.ID_Colonia, c.Nombre_Colonia, c.Codigo_Postal, m.Nombre_municipio,
                     e.Nombre_Estado, p.Nombre_Pais
              FROM colonias c
-             LEFT JOIN municipios m ON m.ID_Municipio = c.ID_Municipio
-             LEFT JOIN estados e ON e.ID_Estado = m.ID_Estado
-             LEFT JOIN paises p ON p.ID_Pais = e.ID_Pais
+             LEFT JOIN municipios m ON m.estatus = 1 AND m.ID_Municipio = c.ID_Municipio
+             LEFT JOIN estados e ON e.estatus = 1 AND e.ID_Estado = m.ID_Estado
+             LEFT JOIN paises p ON p.estatus = 1 AND p.ID_Pais = e.ID_Pais WHERE c.estatus = 1
              ORDER BY p.Nombre_Pais, e.Nombre_Estado, m.Nombre_municipio, c.Nombre_Colonia, c.Codigo_Postal'
         );
         foreach ($resultado as $colonia) {
@@ -161,7 +160,7 @@ try {
                     try {
                         $consulta = $conexion->prepare(
                             'UPDATE clientes SET RazonSocial_o_Nombre = ?, RFC = ?, ID_TipoCliente = ?, modificado_por = ?
-                             WHERE ID_Cliente = ?'
+                             WHERE clientes.estatus = 1 AND ID_Cliente = ?'
                         );
                         $consulta->execute([$razon, $rfc === '' ? null : $rfc, $tipo, $autor, $id_cliente]);
                         $consulta->close();
@@ -180,7 +179,7 @@ try {
                         throw new CompraException('Selecciona un domicilio válido para eliminar.');
                     }
                     $tipo_direccion = $accion === 'eliminar_envio' ? 'envio' : 'facturacion';
-                    perfil_eliminar_direccion($conexion, $tipo_direccion, $id_direccion, $id_cliente);
+                    perfil_eliminar_direccion($conexion, $tipo_direccion, $id_direccion, $id_cliente, $autor);
                     $confirmacion = 'Domicilio eliminado.';
                 } catch (CompraException $e) {
                     $error = $e->getMessage();
@@ -235,10 +234,10 @@ try {
 
         $consulta = $conexion->prepare(
             "SELECT 'envio' AS tipo, ID_Direcciones_Envio AS id_direccion, ID_Colonia, CalleNumero, Referencias
-             FROM direcciones_envio WHERE ID_Cliente = ?
+             FROM direcciones_envio WHERE direcciones_envio.estatus = 1 AND ID_Cliente = ?
              UNION ALL
              SELECT 'facturacion', ID_Direccion_Facturacion, ID_Colonia, CalleNumero, NULL
-             FROM direcciones_facturacion WHERE ID_Cliente = ?
+             FROM direcciones_facturacion WHERE direcciones_facturacion.estatus = 1 AND ID_Cliente = ?
              ORDER BY id_direccion DESC"
         );
         $consulta->execute([$id_cliente, $id_cliente]);
@@ -250,9 +249,9 @@ try {
         $pedidos = $conexion->execute_query(
             'SELECT p.ID_Pedido, p.fecha, p.total, f.ID_Factura, i.Nombre_Impuesto
              FROM pedidos p
-             LEFT JOIN facturas f ON f.ID_Pedido = p.ID_Pedido AND f.ID_Cliente = p.ID_Cliente
-             LEFT JOIN impuestos i ON i.ID_Impuesto = f.ID_Impuesto
-             WHERE p.ID_Cliente = ? AND p.ID_Usuario = ?
+             LEFT JOIN facturas f ON f.estatus = 1 AND f.ID_Pedido = p.ID_Pedido AND f.ID_Cliente = p.ID_Cliente
+             LEFT JOIN impuestos i ON i.estatus = 1 AND i.ID_Impuesto = f.ID_Impuesto
+             WHERE p.estatus = 1 AND p.ID_Cliente = ? AND p.ID_Usuario = ?
              ORDER BY p.ID_Pedido DESC',
             [$id_cliente, $autor]
         )->fetch_all(MYSQLI_ASSOC);

@@ -8,7 +8,7 @@ $nombres = '';
 $apellidoPaterno = '';
 $apellidoMaterno = '';
 $tipos = [];
-foreach ($conexion->query('SELECT ID_TipoCliente, Descripcion FROM tipos_cliente ORDER BY ID_TipoCliente ASC') as $fila) {
+foreach ($conexion->query('SELECT ID_TipoCliente, Descripcion FROM tipos_cliente WHERE tipos_cliente.estatus = 1 ORDER BY ID_TipoCliente ASC') as $fila) {
     $id_tipo = (int) $fila['ID_TipoCliente'];
     $tipos[$id_tipo] = $fila['Descripcion'] ?? 'Tipo #' . $id_tipo;
 }
@@ -68,11 +68,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     $conexion->execute_query(
                         'UPDATE usuarios SET ID_Cliente = ?, creado_por = ID_Usuario
-                         WHERE ID_Usuario = ? AND ID_Rol = 2 AND ID_Cliente IS NULL',
+                         WHERE usuarios.estatus = 1 AND ID_Usuario = ? AND ID_Rol = 2 AND ID_Cliente IS NULL',
                         [$id_cliente_nuevo, $nuevo_id_usuario]
                     );
                     $cuenta = $conexion->execute_query(
-                        'SELECT ID_Usuario FROM usuarios WHERE ID_Usuario = ? AND ID_Cliente = ? AND ID_Rol = 2 AND creado_por = ID_Usuario',
+                        'SELECT ID_Usuario FROM usuarios WHERE usuarios.estatus = 1 AND ID_Usuario = ? AND ID_Cliente = ? AND ID_Rol = 2 AND creado_por = ID_Usuario',
                         [$nuevo_id_usuario, $id_cliente_nuevo]
                     )->fetch_assoc();
                     if ($cuenta === null) {

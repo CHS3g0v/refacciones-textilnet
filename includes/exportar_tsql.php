@@ -23,6 +23,12 @@ function sinc_valor($valor, array $columna): string {
         return 'NULL';
     }
     $v = (string) $valor;
+    if ($columna['COLUMN_NAME'] === 'estatus' && strtolower($columna['COLUMN_TYPE']) === 'tinyint(1)') {
+        return match ($v) {
+            '0', '1' => $v,
+            default => throw new RuntimeException('Estatus de baja lógica fuera del dominio 0/1.'),
+        };
+    }
     return match ($columna['DATA_TYPE']) {
         'int', 'tinyint', 'decimal' => preg_match('/^-?\d+(?:\.\d+)?$/D', $v)
             ? $v : throw new RuntimeException('Valor numérico inválido en ' . $columna['COLUMN_NAME']),
@@ -35,9 +41,10 @@ function sinc_valor($valor, array $columna): string {
 }
 
 function sinc_columna(array $c): string {
+    $es_baja = $c['COLUMN_NAME'] === 'estatus' && strtolower($c['COLUMN_TYPE']) === 'tinyint(1)';
     $tipo = match ($c['DATA_TYPE']) {
         'int' => 'int',
-        'tinyint' => 'smallint',
+        'tinyint' => $es_baja ? 'bit' : 'smallint',
         'decimal' => 'decimal(' . (int) $c['NUMERIC_PRECISION'] . ',' . (int) $c['NUMERIC_SCALE'] . ')',
         'varchar' => 'nvarchar(' . (int) $c['CHARACTER_MAXIMUM_LENGTH'] . ') COLLATE Latin1_General_100_CI_AI_SC',
         'text' => 'nvarchar(max) COLLATE Latin1_General_100_CI_AI_SC',
@@ -71,7 +78,7 @@ function sinc_columna(array $c): string {
             throw new RuntimeException('Valor predeterminado sin equivalencia para ' . $c['COLUMN_NAME']);
         }
     }
-    if ($c['DATA_TYPE'] === 'tinyint') {
+    if ($c['DATA_TYPE'] === 'tinyint' && !$es_baja) {
         $sql .= ' CHECK (' . $nombre . ' BETWEEN -128 AND 127)';
     }
     return $sql;
@@ -194,6 +201,7 @@ function sinc_esquema_y_datos(mysqli $db, string $base): array {
         $nombre = '[dbo].' . sinc_ident($tabla);
         $columnas = array_keys($meta['columnas']);
         $seleccion = implode(', ', array_map('sinc_ident_mysql', $columnas));
+        // La réplica conserva también las filas dadas de baja y sus autores.
         $filas = $db->query('SELECT ' . $seleccion . ' FROM ' . sinc_ident_mysql($tabla));
         $n = $filas->num_rows;
         $total += $n;
@@ -242,7 +250,7 @@ function sinc_esquema_y_datos(mysqli $db, string $base): array {
         foreach ($llaves as $n => $fk) {
             // Dos FK al mismo usuario crean rutas múltiples de cascada en SQL Server.
             if ($fk['padre'] === 'usuarios' && $fk['referencias'] === ['ID_Usuario']
-                && in_array($fk['columnas'], [['creado_por'], ['modificado_por']], true)) {
+                && in_array($fk['columnas'], [['creado_por'], ['modificado_por'], ['borrado_por']], true)) {
                 $fk['update'] = 'NO ACTION';
             }
             if (isset($filtrados[$fk['padre']][$fk['indice']])) {
@@ -280,6 +288,19 @@ function sinc_esquema_y_datos(mysqli $db, string $base): array {
             SET NEW.fecha_creacion = OLD.fecha_creacion;
             SET NEW.fecha_modificacion = NOW();
         END');
+        $inicio_baja = $normalizar('BEGIN
+            IF NEW.estatus = 0 AND OLD.estatus = 1 THEN
+                SET NEW.fecha_borrado = IFNULL(NEW.fecha_borrado, NOW());
+            ELSEIF NEW.estatus = 1 AND OLD.estatus = 0 THEN
+                SET NEW.borrado_por = NULL;
+                SET NEW.fecha_borrado = NULL;
+            END IF;');
+        $fin_baja = ';end';
+        $con_baja = $cuerpo === $inicio_baja . $canonico . $fin_baja
+                 || $cuerpo === $inicio_baja . $alta_mysql . $fin_baja;
+        if ($con_baja) {
+            $cuerpo = substr($cuerpo, strlen($inicio_baja), -strlen($fin_baja));
+        }
         $tabla = $r['EVENT_OBJECT_TABLE'];
         $alta_usuario = $tabla === 'usuarios' && $cuerpo === $alta_mysql;
         if ($r['ACTION_TIMING'] !== 'BEFORE' || $r['EVENT_MANIPULATION'] !== 'UPDATE' || (!$alta_usuario && $cuerpo !== $canonico)) {
@@ -300,6 +321,12 @@ function sinc_esquema_y_datos(mysqli $db, string $base): array {
         ));
         $objeto = '[dbo].' . sinc_ident($r['TRIGGER_NAME']);
         $tabla_sql = '[dbo].' . sinc_ident($tabla);
+        $columnas_baja = $con_baja ? ",
+        [borrado_por] = CASE WHEN d.[estatus] = 0 AND i.[estatus] = 1 THEN NULL ELSE i.[borrado_por] END,
+        [fecha_borrado] = CASE
+            WHEN d.[estatus] = 1 AND i.[estatus] = 0 THEN COALESCE(i.[fecha_borrado], SYSDATETIME())
+            WHEN d.[estatus] = 0 AND i.[estatus] = 1 THEN NULL
+            ELSE i.[fecha_borrado] END" : '';
         $variable = '@trigger_' . count($lotes);
         $lotes[] = 'DECLARE ' . $variable . ' nvarchar(max) = ' . sinc_texto(
             'CREATE TRIGGER ' . $objeto . ' ON ' . $tabla_sql . " AFTER UPDATE AS
@@ -309,7 +336,7 @@ BEGIN
     IF TRIGGER_NESTLEVEL(OBJECT_ID(" . sinc_texto($objeto) . "), 'AFTER', 'DML') > 1 RETURN;
     IF EXISTS (SELECT {$pk_lista} FROM inserted EXCEPT SELECT {$pk_lista} FROM deleted)
         THROW 51003, 'No se puede cambiar la clave de un registro auditado.', 1;
-    UPDATE t SET [creado_por] = {$creador}, [fecha_creacion] = d.[fecha_creacion], [fecha_modificacion] = SYSDATETIME()
+    UPDATE t SET [creado_por] = {$creador}, [fecha_creacion] = d.[fecha_creacion], [fecha_modificacion] = SYSDATETIME(){$columnas_baja}
     FROM {$tabla_sql} AS t
     JOIN inserted AS i ON " . $juntar('t', 'i') . '
     JOIN deleted AS d ON ' . $juntar('i', 'd') . ";

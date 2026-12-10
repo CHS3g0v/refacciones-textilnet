@@ -38,14 +38,14 @@ function checkout_opciones(mysqli $conexion, int $cliente): array {
         "SELECT d.tipo, d.id, d.CalleNumero, c.Nombre_Colonia, c.Codigo_Postal, m.Nombre_municipio, e.Nombre_Estado
          FROM (
              SELECT 'envio' AS tipo, ID_Direcciones_Envio AS id, CalleNumero, ID_Colonia
-             FROM direcciones_envio WHERE ID_Cliente = ?
+             FROM direcciones_envio WHERE direcciones_envio.estatus = 1 AND ID_Cliente = ?
              UNION ALL
              SELECT 'facturacion', ID_Direccion_Facturacion, CalleNumero, ID_Colonia
-             FROM direcciones_facturacion WHERE ID_Cliente = ?
+             FROM direcciones_facturacion WHERE direcciones_facturacion.estatus = 1 AND ID_Cliente = ?
          ) d
-         LEFT JOIN colonias c ON c.ID_Colonia = d.ID_Colonia
-         LEFT JOIN municipios m ON m.ID_Municipio = c.ID_Municipio
-         LEFT JOIN estados e ON e.ID_Estado = m.ID_Estado
+         LEFT JOIN colonias c ON c.estatus = 1 AND c.ID_Colonia = d.ID_Colonia
+         LEFT JOIN municipios m ON m.estatus = 1 AND m.ID_Municipio = c.ID_Municipio
+         LEFT JOIN estados e ON e.estatus = 1 AND e.ID_Estado = m.ID_Estado
          ORDER BY d.CalleNumero, d.id",
         [$cliente, $cliente]
     );
@@ -57,10 +57,10 @@ function checkout_opciones(mysqli $conexion, int $cliente): array {
         ]);
         $opciones[$direccion['tipo']][(int) $direccion['id']] = implode(', ', $partes);
     }
-    foreach ($conexion->query('SELECT ID_MetodoPago, Descripcion FROM metodos_pago ORDER BY Descripcion') as $metodo) {
+    foreach ($conexion->query('SELECT ID_MetodoPago, Descripcion FROM metodos_pago WHERE metodos_pago.estatus = 1 ORDER BY Descripcion') as $metodo) {
         $opciones['metodo'][(int) $metodo['ID_MetodoPago']] = $metodo['Descripcion'];
     }
-    foreach ($conexion->query('SELECT ID_Paqueteria, Nombre_Empresa FROM paqueterias ORDER BY Nombre_Empresa') as $paqueteria) {
+    foreach ($conexion->query('SELECT ID_Paqueteria, Nombre_Empresa FROM paqueterias WHERE paqueterias.estatus = 1 ORDER BY Nombre_Empresa') as $paqueteria) {
         $opciones['paqueteria'][(int) $paqueteria['ID_Paqueteria']] = $paqueteria['Nombre_Empresa'];
     }
     return $opciones;

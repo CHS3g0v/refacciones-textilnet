@@ -24,7 +24,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $usuario = null;
 
     try {
-        $consulta = $conexion->prepare('SELECT ID_Usuario, nombre, correo, password, ID_Rol, ID_Cliente FROM usuarios WHERE correo = ? LIMIT 1');
+        $consulta = $conexion->prepare(
+            'SELECT u.ID_Usuario, u.nombre, u.correo, u.password, u.ID_Rol, u.ID_Cliente
+             FROM usuarios u JOIN roles r ON r.ID_Rol = u.ID_Rol AND r.estatus = 1
+             WHERE u.estatus = 1 AND u.correo = ? LIMIT 1'
+        );
         $consulta->bind_param('s', $correo);
         $consulta->execute();
         $usuario = $consulta->get_result()->fetch_assoc();
@@ -37,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($acceso_valido && $usuario['ID_Cliente'] !== null) {
                 $id_cliente = (int) $usuario['ID_Cliente'];
-                $consulta_cliente = $conexion->prepare('SELECT ID_EstatusEntidad FROM clientes WHERE ID_Cliente = ? LIMIT 1');
+                $consulta_cliente = $conexion->prepare('SELECT ID_EstatusEntidad FROM clientes WHERE clientes.estatus = 1 AND ID_Cliente = ? LIMIT 1');
                 $consulta_cliente->bind_param('i', $id_cliente);
                 $consulta_cliente->execute();
                 $cliente = $consulta_cliente->get_result()->fetch_assoc();

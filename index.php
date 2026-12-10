@@ -4,7 +4,7 @@ require_once __DIR__ . '/config/conexion.php';
 require_once __DIR__ . '/includes/productos.php';
 
 $productos = $conexion->execute_query(
-    'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE categoria <> ? LIMIT 4',
+    'SELECT ID_Producto, nombre, sku, precio, imagen FROM productos WHERE productos.estatus = 1 AND categoria <> ? LIMIT 4',
     [PRODUCTOS_CATEGORIA_TALLER]
 )->fetch_all(MYSQLI_ASSOC);
 $vinculos = producto_vinculos($conexion, array_column($productos, 'ID_Producto'));

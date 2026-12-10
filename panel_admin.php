@@ -41,7 +41,7 @@ $pestana = admin_texto($_GET['tab'] ?? null);
 if (!isset($pestanas[$pestana])) {
     $pestana = 'productos';
 }
-$solo_consultas_portables = $pestana === 'auditoria';
+$solo_consultas_portables = $pestana === 'auditoria' && $_SERVER['REQUEST_METHOD'] !== 'POST';
 $autor = (int) $_SESSION['ID_Usuario'];
 $_SESSION['admin_csrf'] ??= bin2hex(random_bytes(32));
 $csrf = $_SESSION['admin_csrf'];
@@ -60,6 +60,14 @@ $orden_servicio = compra_entero($_GET['orden'] ?? null);
 
 try {
     require_once __DIR__ . '/config/conexion.php';
+    $sql_admin = 'SELECT u.ID_Usuario FROM usuarios u JOIN roles r ON r.ID_Rol = u.ID_Rol AND r.estatus = 1
+                  WHERE u.ID_Usuario = ? AND u.ID_Rol = 1 AND u.estatus = 1';
+    $administrador = $conexion === null ? consulta_portable($sql_admin, [$autor])
+        : $conexion->execute_query($sql_admin, [$autor])->fetch_all(MYSQLI_ASSOC);
+    if ($administrador === []) {
+        header('Location: logout.php', true, 303);
+        exit;
+    }
     $cambio_motor = ($_POST['accion'] ?? '') === 'cambiar_motor';
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pestana === 'pedidos' && !$cambio_motor) {
         http_response_code(405);
@@ -80,22 +88,22 @@ try {
                 }
                 try {
                     if ($nuevo_motor === 'sqlsrv') {
-                        sqlserver_conexion();
+                        sqlserver_verificar_baja_logica(sqlserver_conexion());
                     }
                     $_SESSION['motor_activo'] = $nuevo_motor;
                     $_SESSION['admin_mensaje'] = 'Motor de lectura cambiado en caliente a ' . $motores_lectura[$nuevo_motor] . '.';
                 } catch (Throwable $e) {
                     error_log('No se pudo cambiar el motor de lectura: ' . $e->getMessage());
                     $_SESSION['motor_activo'] = 'mysql';
-                    $_SESSION['admin_alerta_motor'] = 'SQL Server no está disponible. Las lecturas continúan en MariaDB.';
+                    $_SESSION['admin_alerta_motor'] = 'SQL Server no está disponible o su copia requiere sincronización. Las lecturas continúan en MariaDB.';
                 }
                 header('Location: panel_admin.php?tab=' . $pestana, true, 303);
                 exit;
             }
             if ($pestana === 'productos') {
                 if (($_POST['accion'] ?? '') === 'eliminar_producto') {
-                    admin_eliminar_producto($conexion, compra_entero($_POST['ID_Producto'] ?? $_POST[strtolower('ID_Producto')] ?? null));
-                    $_SESSION['admin_mensaje'] = 'Producto eliminado.';
+                    admin_eliminar_producto($conexion, compra_entero($_POST['ID_Producto'] ?? $_POST[strtolower('ID_Producto')] ?? null), $autor);
+                    $_SESSION['admin_mensaje'] = 'Producto dado de baja. Se conservó su historial.';
                     header('Location: panel_admin.php?tab=productos', true, 303);
                     exit;
                 }
@@ -209,24 +217,30 @@ try {
     }
 
     if ($pestana === 'productos') {
-        $productos = $conexion->query('SELECT ID_Producto, sku, nombre, precio, categoria FROM productos ORDER BY nombre')->fetch_all(MYSQLI_ASSOC);
+        $productos = $conexion->query(
+            "SELECT p.ID_Producto,p.sku,p.nombre,p.precio,p.categoria,
+                    GROUP_CONCAT(DISTINCT COALESCE(NULLIF(TRIM(t.Descripcion),''),'Sin asignar') ORDER BY t.Descripcion SEPARATOR ', ') AS tipos
+             FROM productos p
+             LEFT JOIN compatibilidad_pieza_modelo c ON c.estatus = 1 AND c.ID_Pieza=p.ID_Producto
+             LEFT JOIN modelos_maquina m ON m.estatus = 1 AND m.ID_ModeloMaquina=c.ID_ModeloMaquina
+             LEFT JOIN tipos_maquinas t ON t.estatus = 1 AND t.ID_TipoMaquina=m.ID_TipoMaquina WHERE p.estatus = 1
+             GROUP BY p.ID_Producto,p.sku,p.nombre,p.precio,p.categoria
+             ORDER BY p.nombre,p.ID_Producto"
+        )->fetch_all(MYSQLI_ASSOC);
         $vinculos_productos = producto_vinculos($conexion, array_column($productos, 'ID_Producto'));
-        $categorias = $conexion->query("SELECT DISTINCT categoria FROM productos WHERE categoria <> '' ORDER BY categoria")->fetch_all(MYSQLI_ASSOC);
+        $categorias = $conexion->query("SELECT DISTINCT categoria FROM productos WHERE productos.estatus = 1 AND categoria <> '' ORDER BY categoria")->fetch_all(MYSQLI_ASSOC);
+        $tipos_maquinas = $conexion->query(
+            'SELECT ID_TipoMaquina,Descripcion FROM tipos_maquinas WHERE tipos_maquinas.estatus = 1 ORDER BY Descripcion,ID_TipoMaquina'
+        )->fetch_all(MYSQLI_ASSOC);
         $modelos = $conexion->query(
-            'SELECT b.ID_MarcaMaquina, b.Nombre_Marca, m.ID_ModeloMaquina, m.Nombre_Modelo, m.anio_Lanzamiento
-             FROM marcas_maquinas b JOIN modelos_maquina m ON m.ID_MarcaMaquina = b.ID_MarcaMaquina
-             ORDER BY b.Nombre_Marca, m.Nombre_Modelo'
-        );
-        $marcas = [];
-        foreach ($modelos as $modelo) {
-            $id_marca = (int) $modelo['ID_MarcaMaquina'];
-            $marcas[$id_marca]['nombre'] = $modelo['Nombre_Marca'] ?? 'Marca ' . $id_marca;
-            $marcas[$id_marca]['modelos'][] = $modelo;
-        }
+            'SELECT b.Nombre_Marca,m.ID_ModeloMaquina,m.ID_TipoMaquina,m.Nombre_Modelo,m.anio_Lanzamiento
+             FROM modelos_maquina m LEFT JOIN marcas_maquinas b ON b.estatus = 1 AND b.ID_MarcaMaquina=m.ID_MarcaMaquina WHERE m.estatus = 1
+             ORDER BY b.Nombre_Marca,m.Nombre_Modelo,m.ID_ModeloMaquina'
+        )->fetch_all(MYSQLI_ASSOC);
         $imagenes = admin_archivos_imagen();
         if ($editar > 0) {
             $producto = $conexion->execute_query(
-                'SELECT ID_Producto, sku, nombre, precio, categoria, descripcion, imagen FROM productos WHERE ID_Producto = ?', [$editar]
+                'SELECT ID_Producto, sku, nombre, precio, categoria, descripcion, imagen FROM productos WHERE productos.estatus = 1 AND ID_Producto = ?', [$editar]
             )->fetch_assoc();
             if ($producto === null) {
                 $error = 'El producto seleccionado no existe.';
@@ -236,12 +250,13 @@ try {
             }
         }
     } elseif ($pestana === 'inventario') {
-        $productos = $conexion->query('SELECT ID_Producto, nombre FROM productos ORDER BY nombre')->fetch_all(MYSQLI_ASSOC);
-        $almacenes = $conexion->query('SELECT ID_Almacen, Nombre_Almacen FROM almacenes ORDER BY Nombre_Almacen')->fetch_all(MYSQLI_ASSOC);
+        $productos = $conexion->query('SELECT ID_Producto, nombre FROM productos WHERE productos.estatus = 1 ORDER BY nombre')->fetch_all(MYSQLI_ASSOC);
+        $almacenes = $conexion->query('SELECT ID_Almacen, Nombre_Almacen FROM almacenes WHERE almacenes.estatus = 1 ORDER BY Nombre_Almacen')->fetch_all(MYSQLI_ASSOC);
         $existencias = $conexion->query(
             'SELECT p.nombre, a.Nombre_Almacen, i.Cantidad_Actual, i.modificado_por, i.fecha_modificacion
-             FROM inventario_fisico i LEFT JOIN productos p ON p.ID_Producto = i.ID_Pieza
-             LEFT JOIN almacenes a ON a.ID_Almacen = i.ID_Almacen ORDER BY p.nombre, a.Nombre_Almacen'
+             FROM inventario_fisico i JOIN productos p ON p.estatus = 1 AND p.ID_Producto = i.ID_Pieza
+             JOIN almacenes a ON a.estatus = 1 AND a.ID_Almacen = i.ID_Almacen
+             WHERE i.estatus = 1 ORDER BY p.nombre, a.Nombre_Almacen'
         )->fetch_all(MYSQLI_ASSOC);
     } elseif ($pestana === 'empleados') {
         $empleados = admin_listar_empleados($conexion);
@@ -325,10 +340,11 @@ try {
         foreach ($secciones_auditoria as $titulo => [$columnas, $campos, $tabla, $orden]) {
             $auditoria[$titulo] = [
                 array_merge($columnas, ['ID creador', 'Nombre del creador', 'Fecha de creación',
-                    'ID modificador', 'Nombre del modificador', 'Fecha de modificación']),
+                    'ID modificador', 'Nombre del modificador', 'Fecha de modificación', 'Activo', 'ID de baja', 'Fecha de baja']),
                 consulta_portable("SELECT $campos,
                     t.creado_por, creador.nombre AS nombre_creador, t.fecha_creacion,
-                    t.modificado_por, modificador.nombre AS nombre_modificador, t.fecha_modificacion
+                    t.modificado_por, modificador.nombre AS nombre_modificador, t.fecha_modificacion,
+                    t.estatus, t.borrado_por, t.fecha_borrado
                     FROM $tabla t
                     LEFT JOIN usuarios creador ON creador.ID_Usuario = t.creado_por
                     LEFT JOIN usuarios modificador ON modificador.ID_Usuario = t.modificado_por
@@ -409,39 +425,7 @@ require __DIR__ . '/includes/header.php';
                     </select></div>
                 <div class="grupo-input"><label for="imagen">Subir imagen nueva (hasta 2 MB)</label>
                     <input id="imagen" name="imagen" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></div>
-                <div class="grupo-input admin-ancho"><label for="modelo">Agregar modelo compatible (opcional)</label>
-                    <select id="modelo" name="modelo">
-                        <option value="">Selecciona marca y modelo</option>
-                        <?php foreach ($marcas as $marca): ?>
-                            <optgroup label="<?= admin_h($marca['nombre']) ?>">
-                                <?php foreach ($marca['modelos'] as $modelo): ?>
-                                    <option value="<?= (int) $modelo['ID_ModeloMaquina'] ?>"><?= admin_h(producto_modelo_etiqueta($modelo) ?: $modelo['ID_ModeloMaquina']) ?></option>
-                                <?php endforeach; ?>
-                            </optgroup>
-                        <?php endforeach; ?>
-                    </select>
-                    <?php if ($vinculos !== []): ?>
-                        <p>Compatibilidades actuales: <?= admin_h(implode(', ', array_map(
-                            static fn($fila) => trim(($fila['Nombre_Marca'] ?? '') . ' ' . producto_modelo_etiqueta($fila)), $vinculos
-                        ))) ?></p>
-                    <?php endif; ?>
-                </div>
-                <div class="grupo-input">
-                    <label for="marca-nueva">Marca por nombre</label>
-                    <input id="marca-nueva" name="marca_nueva" maxlength="100" aria-describedby="compatibilidad-ayuda"
-                        value="<?= admin_h(admin_texto($_POST['marca_nueva'] ?? null)) ?>">
-                </div>
-                <div class="grupo-input">
-                    <label for="modelo-nuevo">Modelo por nombre</label>
-                    <input id="modelo-nuevo" name="modelo_nuevo" maxlength="100" aria-describedby="compatibilidad-ayuda"
-                        value="<?= admin_h(admin_texto($_POST['modelo_nuevo'] ?? null)) ?>">
-                </div>
-                <p id="compatibilidad-ayuda" class="admin-ancho">Si completas ambos campos, se usará ese modelo en lugar del seleccionado arriba.</p>
-                <div class="grupo-input">
-                    <label for="anio-lanzamiento">Año de lanzamiento (opcional)</label>
-                    <input id="anio-lanzamiento" name="anio_lanzamiento" type="number" min="1900" max="<?= (int) date('Y') ?>"
-                        value="<?= admin_h(admin_texto($_POST['anio_lanzamiento'] ?? null)) ?>">
-                </div>
+                <?php require __DIR__ . '/includes/admin_compatibilidad_vista.php'; ?>
 
                 <button class="btn-formulario admin-ancho" type="submit">Guardar producto</button>
                 <?php if ($producto !== null): ?><a href="panel_admin.php?tab=productos" style="display: inline-block; margin-top: 15px; color:  #0033a0; text-decoration: none; font-size: 14px;">Agregar otro producto</a>
@@ -453,13 +437,17 @@ require __DIR__ . '/includes/header.php';
             <?php if ($productos === []): ?><p>No hay productos registrados.</p><?php else: ?>
                 <div class="checkout-tabla-scroll">
                     <table class="checkout-tabla admin-tabla">
-                        <thead><tr><th>Producto</th><th>SKU</th><th>Marca</th><th>Precio (MXN)</th><th>Categoría</th><th>Acción</th></tr></thead>
+                        <thead><tr><th>Producto</th><th>SKU</th><th>Marca</th><th>Precio (MXN)</th><th>Categoría</th>
+                            <th>Tipo de Máquina / Compatibilidad</th><th>Acción</th></tr></thead>
                         <tbody>
                         <?php foreach ($productos as $fila): ?>
                             <?php $ficha = producto_ficha($fila, $vinculos_productos[$fila['ID_Producto']] ?? []); ?>
                             <tr><td><?= admin_h($ficha['nombre_limpio']) ?></td><td><?= admin_h($fila['sku']) ?></td>
                                 <td><?= admin_h($ficha['marca'] !== '' ? $ficha['marca'] : '—') ?></td>
                                 <td><?= admin_h($fila['precio']) ?></td><td><?= admin_h($fila['categoria']) ?></td>
+                                <td><?= admin_h($fila['tipos'] ?? 'Sin asignar') ?>
+                                    <?php if ($ficha['modelos'] !== []): ?><br><small><?= admin_h(implode(', ', $ficha['modelos'])) ?></small><?php endif; ?>
+                                </td>
                                 <td>
                                     <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
                                         <a href="panel_admin.php?tab=productos&amp;editar=<?= (int) $fila['ID_Producto'] ?>"

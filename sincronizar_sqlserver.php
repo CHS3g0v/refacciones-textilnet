@@ -24,6 +24,7 @@ function sincronizar_archivo(string $ruta, array $lotes): string {
 
     $partes = [
         "\xEF\xBB\xBF-- Refacciones TextilNet. Selecciona en SSMS la base vacía configurada.\n",
+        "-- Incluye registros activos y dados de baja con su auditoría.\n",
         "-- Incluye datos y hashes de acceso. Mantén este archivo fuera del sitio web y del repositorio.\n",
         "SET XACT_ABORT ON;\nBEGIN TRY\nBEGIN TRANSACTION;\n",
         ...$lotes,
@@ -80,6 +81,7 @@ $opciones = getopt('', ['export:', 'aplicar', 'help'], $indice);
 if (isset($opciones['help']) || $indice !== $argc) {
     echo "Uso: php sincronizar_sqlserver.php [--export=\"ruta.sql\"] [--aplicar]\n";
     echo "--aplicar usa sqlsrv y requiere una base SQL Server existente y vacía.\n";
+    echo "El respaldo incluye las filas activas e inactivas y los datos de auditoría de baja.\n";
     echo "Configuración: TEXTILNET_SQL_SERVER, TEXTILNET_SQL_DATABASE, TEXTILNET_SQL_TRUST_CERT.\n";
     exit(isset($opciones['help']) ? 0 : 2);
 }

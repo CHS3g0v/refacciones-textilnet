@@ -29,7 +29,7 @@ $conexion = $conexion_mysql;
 
 function auditoria_primer_administrador(mysqli $conexion): int {
     $fila = $conexion->query(
-        'SELECT ID_Usuario FROM usuarios WHERE ID_Rol = 1 ORDER BY ID_Usuario ASC LIMIT 1'
+        'SELECT ID_Usuario FROM usuarios WHERE usuarios.estatus = 1 AND ID_Rol = 1 ORDER BY ID_Usuario ASC LIMIT 1'
     )->fetch_row();
     if ($fila === null) {
         throw new RuntimeException('No hay una cuenta administrativa para registrar la autoría automática.');
@@ -67,6 +67,25 @@ function sqlserver_conexion() {
 function sqlserver_error(string $contexto): RuntimeException {
     $error = sqlsrv_errors(SQLSRV_ERR_ERRORS)[0] ?? [];
     return new RuntimeException($contexto . ': ' . ($error['message'] ?? 'Error del controlador'));
+}
+
+function sqlserver_verificar_baja_logica($conexion): void {
+    static $verificada = false;
+    if ($verificada) {
+        return;
+    }
+    $stmt = sqlsrv_query($conexion, "SELECT COUNT(*) FROM sys.columns c
+        JOIN sys.tables t ON t.object_id = c.object_id
+        WHERE t.schema_id = SCHEMA_ID('dbo') AND c.name IN ('estatus','borrado_por','fecha_borrado')");
+    if ($stmt === false) {
+        throw sqlserver_error('No se pudo comprobar la copia de SQL Server');
+    }
+    $fila = sqlsrv_fetch_array($stmt, SQLSRV_FETCH_NUMERIC);
+    sqlsrv_free_stmt($stmt);
+    if ((int) ($fila[0] ?? 0) !== 162) {
+        throw new RuntimeException('La copia de SQL Server necesita el esquema de baja lógica de las 54 tablas.');
+    }
+    $verificada = true;
 }
 
 function sqlserver_consulta_compatible($conexion, string $sql): string {
@@ -117,6 +136,7 @@ function consulta_portable(string $sql_mysql, array $parametros = [], ?string $s
     }
 
     $destino = sqlserver_conexion();
+    sqlserver_verificar_baja_logica($destino);
     $stmt = sqlsrv_query($destino, $sql_sqlsrv ?? sqlserver_consulta_compatible($destino, $sql_mysql), $parametros);
     if ($stmt === false) {
         throw sqlserver_error('No se pudo ejecutar la consulta en SQL Server');

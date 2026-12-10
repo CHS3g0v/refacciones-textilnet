@@ -36,7 +36,7 @@ function compra_resumen(mysqli $conexion, array $carrito, bool $bloquear = false
     $articulos = [];
     $subtotal = 0;
     $cantidad_total = 0;
-    $sql = 'SELECT nombre, precio FROM productos WHERE ID_Producto = ? AND categoria <> ?';
+    $sql = 'SELECT nombre, precio FROM productos WHERE productos.estatus = 1 AND ID_Producto = ? AND categoria <> ?';
     if ($bloquear) {
         $sql .= ' LOCK IN SHARE MODE';
     }
@@ -75,8 +75,9 @@ function compra_resumen(mysqli $conexion, array $carrito, bool $bloquear = false
 }
 
 function compra_cliente_activo(mysqli $conexion, int $usuario, int $cliente, bool $bloquear = false): bool {
-    $sql = 'SELECT u.ID_Usuario FROM usuarios u JOIN clientes c ON c.ID_Cliente = u.ID_Cliente
-            WHERE u.ID_Usuario = ? AND u.ID_Cliente = ? AND u.ID_Rol = 2 AND c.ID_EstatusEntidad = 1';
+    $sql = 'SELECT u.ID_Usuario FROM usuarios u JOIN clientes c ON c.estatus = 1 AND c.ID_Cliente = u.ID_Cliente
+            JOIN roles r ON r.ID_Rol = u.ID_Rol AND r.estatus = 1
+            WHERE u.estatus = 1 AND u.ID_Usuario = ? AND u.ID_Cliente = ? AND u.ID_Rol = 2 AND c.ID_EstatusEntidad = 1';
     if ($bloquear) {
         $sql .= ' LOCK IN SHARE MODE';
     }
@@ -85,9 +86,10 @@ function compra_cliente_activo(mysqli $conexion, int $usuario, int $cliente, boo
 
 function compra_perfil_listo(mysqli $conexion, int $cliente): bool {
     $datos = $conexion->execute_query(
-        'SELECT c.RazonSocial_o_Nombre, c.ID_TipoCliente,
-                EXISTS (SELECT 1 FROM direcciones_envio d WHERE d.ID_Cliente = c.ID_Cliente) AS tiene_envio
-         FROM clientes c WHERE c.ID_Cliente = ?',
+        'SELECT c.RazonSocial_o_Nombre, t.ID_TipoCliente,
+                EXISTS (SELECT 1 FROM direcciones_envio d WHERE d.estatus = 1 AND d.ID_Cliente = c.ID_Cliente) AS tiene_envio
+         FROM clientes c LEFT JOIN tipos_cliente t ON t.ID_TipoCliente = c.ID_TipoCliente AND t.estatus = 1
+         WHERE c.estatus = 1 AND c.ID_Cliente = ?',
         [$cliente]
     )->fetch_assoc();
 
@@ -124,9 +126,29 @@ function compra_registrar(mysqli $conexion, array $carrito, int $usuario, int $c
             if (!compra_perfil_listo($conexion, $cliente)) {
                 throw new CompraException('Completa tus datos fiscales básicos y registra una dirección de envío en Mi perfil.');
             }
+            if ($conexion->execute_query(
+                'SELECT 1 FROM direcciones_envio d WHERE d.ID_Direcciones_Envio = ? AND d.ID_Cliente = ? AND d.estatus = 1 LOCK IN SHARE MODE',
+                [$direccion_envio, $cliente]
+            )->num_rows !== 1) {
+                throw new CompraException('Elige una dirección de envío activa de tu perfil.');
+            }
+            if ($conexion->execute_query(
+                'SELECT 1 FROM metodos_pago m CROSS JOIN paqueterias p
+                 WHERE m.ID_MetodoPago = ? AND m.estatus = 1 AND p.ID_Paqueteria = ? AND p.estatus = 1 LOCK IN SHARE MODE',
+                [$metodo, $paqueteria]
+            )->num_rows !== 1) {
+                throw new CompraException('El método de pago o la paquetería ya no está disponible.');
+            }
             if ($direccion_factura !== null) {
+                if ($conexion->execute_query(
+                    'SELECT 1 FROM direcciones_facturacion d
+                     WHERE d.ID_Direccion_Facturacion = ? AND d.ID_Cliente = ? AND d.estatus = 1 LOCK IN SHARE MODE',
+                    [$direccion_factura, $cliente]
+                )->num_rows !== 1) {
+                    throw new CompraException('Elige una dirección de facturación activa de tu perfil.');
+                }
                 $datos = $conexion->execute_query(
-                    'SELECT RFC FROM clientes WHERE ID_Cliente = ? LOCK IN SHARE MODE',
+                    'SELECT RFC FROM clientes WHERE clientes.estatus = 1 AND ID_Cliente = ? LOCK IN SHARE MODE',
                     [$cliente]
                 )->fetch_assoc();
                 $rfc = mb_strtoupper(trim($datos['RFC'] ?? ''), 'UTF-8');
@@ -136,7 +158,7 @@ function compra_registrar(mysqli $conexion, array $carrito, int $usuario, int $c
                 }
             }
             $impuesto = $conexion->execute_query(
-                'SELECT Porcentaje FROM impuestos WHERE ID_Impuesto = ? LOCK IN SHARE MODE',
+                'SELECT Porcentaje FROM impuestos WHERE impuestos.estatus = 1 AND ID_Impuesto = ? LOCK IN SHARE MODE',
                 [COMPRA_ID_IMPUESTO]
             )->fetch_assoc();
             if ($impuesto === null || (float) $impuesto['Porcentaje'] !== (float) COMPRA_IVA) {
@@ -151,9 +173,10 @@ function compra_registrar(mysqli $conexion, array $carrito, int $usuario, int $c
             foreach ($resumen['articulos'] as $id => $articulo) {
                 $faltan = $articulo['cantidad'];
                 $existencias = $conexion->execute_query(
-                    'SELECT ID_Inventario, ID_Almacen, Cantidad_Actual FROM inventario_fisico
-                     WHERE ID_Pieza = ? AND ID_Almacen IS NOT NULL AND Cantidad_Actual > 0
-                     ORDER BY ID_Almacen, ID_Inventario FOR UPDATE',
+                    'SELECT i.ID_Inventario, i.ID_Almacen, i.Cantidad_Actual FROM inventario_fisico i
+                     WHERE i.estatus = 1 AND i.ID_Pieza = ? AND i.Cantidad_Actual > 0
+                       AND EXISTS (SELECT 1 FROM almacenes a WHERE a.ID_Almacen = i.ID_Almacen AND a.estatus = 1 LOCK IN SHARE MODE)
+                     ORDER BY i.ID_Almacen, i.ID_Inventario FOR UPDATE',
                     [$id]
                 );
                 foreach ($existencias as $fila) {
@@ -212,7 +235,7 @@ function compra_registrar(mysqli $conexion, array $carrito, int $usuario, int $c
             foreach ($salidas as [$id, $inventario, $almacen, $salida]) {
                 $conexion->execute_query(
                     'UPDATE inventario_fisico SET Cantidad_Actual = Cantidad_Actual - ?, modificado_por = ?
-                     WHERE ID_Inventario = ? AND Cantidad_Actual >= ?',
+                     WHERE inventario_fisico.estatus = 1 AND ID_Inventario = ? AND Cantidad_Actual >= ?',
                     [$salida, $autor_inventario, $inventario, $salida]
                 );
                 if ($conexion->affected_rows !== 1) {

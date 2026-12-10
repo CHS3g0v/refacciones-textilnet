@@ -7,6 +7,20 @@ require_once __DIR__ . '/includes/compra.php';
 $_SESSION['carrito_csrf'] ??= bin2hex(random_bytes(32));
 $carrito_error = $_SESSION['carrito_error'] ?? '';
 unset($_SESSION['carrito_error']);
+if (!empty($_SESSION['carrito'])) {
+    require_once __DIR__ . '/config/conexion.php';
+    $ids = array_keys($_SESSION['carrito']);
+    $marcadores = implode(', ', array_fill(0, count($ids), '?'));
+    $activos = $conexion->execute_query(
+        "SELECT ID_Producto FROM productos WHERE productos.estatus = 1 AND categoria <> ? AND ID_Producto IN ($marcadores)",
+        [PRODUCTOS_CATEGORIA_TALLER, ...$ids]
+    )->fetch_all(MYSQLI_ASSOC);
+    $carrito_activo = array_intersect_key($_SESSION['carrito'], array_column($activos, 'ID_Producto', 'ID_Producto'));
+    if (count($carrito_activo) < count($ids)) {
+        $_SESSION['carrito'] = $carrito_activo;
+        $carrito_error = 'Se retiraron del carrito los productos que ya no están disponibles.';
+    }
+}
 include 'includes/header.php';
 ?>
 
